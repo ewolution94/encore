@@ -13,6 +13,9 @@ services:
     image: ghcr.io/ewolution94/encore:latest
     container_name: encore
     restart: unless-stopped
+    # Memory and memory plus swap: past it only this container restarts (plans/threat-model.md).
+    mem_limit: 1g
+    memswap_limit: 1g
     # Root inside the container; the files it writes into the library still belong to the DSM user
     # `encore`, through the SMB mount below.
     user: "0:0"
@@ -58,6 +61,9 @@ services:
     image: ghcr.io/kieraneglin/pinchflat@sha256:01b4f98aabaf3f5fe394213f7a32578c9e84e42080f52e2f8334021a4473b202
     container_name: encore-pinchflat
     restart: unless-stopped
+    # Memory and memory plus swap: past it only this container restarts (plans/threat-model.md).
+    mem_limit: 1536m
+    memswap_limit: 1536m
     environment:
       - TZ=Europe/Berlin
     healthcheck:

@@ -2,6 +2,7 @@
   import { X } from '@lucide/svelte';
   import type { Issue, Track } from '../../shared/tracklist.mjs';
   import { t } from '../lib/i18n/index.svelte.ts';
+  import { doubled } from '../lib/press.ts';
   import { issueText } from '../lib/issues.ts';
   import TimeField from './TimeField.svelte';
 
@@ -39,7 +40,7 @@
       </span>
       <input class="field artist" value={track.artist} placeholder={dj || t('rows.artist')} aria-label={t('rows.artistOf', { n: i + 1 })} oninput={(e) => onedit(i, { artist: e.currentTarget.value })} />
       <input class="field title" class:invalid={own.some((x) => x.code === 'title')} value={track.title} placeholder={t('rows.title')} aria-label={t('rows.titleOf', { n: i + 1 })} oninput={(e) => onedit(i, { title: e.currentTarget.value })} />
-      <button class="icon-button remove" aria-label={t('rows.remove', { n: i + 1 })} title={t('rows.removeShort')} onclick={() => onremove(i)}><X size={15} /></button>
+      <button class="icon-button remove" aria-label={t('rows.remove', { n: i + 1 })} title={t('rows.removeShort')} onclick={(e) => !doubled(e) && onremove(i)}><X size={15} /></button>
       {#if own.length}
         <p class="issues">
           {#each own as issue}<span class:warn={issue.level === 'warn'}>{issueText(issue)}</span>{/each}
@@ -120,8 +121,9 @@
     color: var(--ewo-warn);
   }
 
-  /* A phone: number, time and remove on one line, artist and title below. */
-  @media (max-width: 599px) {
+  /* A phone, or a narrow window beside the list: number, time and remove on one line, artist and title
+     below. */
+  @container tracks (max-width: 567px) {
     .head {
       display: none;
     }

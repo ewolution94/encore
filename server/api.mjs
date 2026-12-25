@@ -74,7 +74,9 @@ export function createApi(encore) {
         const file = encore.thumb(id);
         if (!file) return json(res, 404, { error: 'not-found' });
         // Asked again every time, answered 304 while the file is the same: Pinchflat may replace it.
-        const modified = (await stat(file)).mtime.toUTCString();
+        const found = await stat(file).catch(() => null);
+        if (!found) return json(res, 404, { error: 'not-found' });
+        const modified = found.mtime.toUTCString();
         const headers = { 'content-type': 'image/jpeg', 'cache-control': 'private, no-cache', 'last-modified': modified };
         if (req.headers['if-modified-since'] === modified) {
           res.writeHead(304, headers).end();

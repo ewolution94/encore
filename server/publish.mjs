@@ -5,10 +5,13 @@
 // Everything is tagged, with the set's cover, then moved into the library each under a temporary
 // dot-name first, so Drive and Spotify never see half a file.
 
-import { copyFile, mkdir, rename, rm, unlink } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, rename, rm, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { cutPlan } from '../shared/tracklist.mjs';
 import { runFfmpeg } from './ffmpeg.mjs';
+
+/** The end of a copy that isn't in place yet. */
+const UNFINISHED = '.encore-tmp';
 
 /** A name that Windows, Drive and Spotify all take: no reserved characters, no trailing dot or
  *  space, each part cut at a word. */
@@ -54,12 +57,13 @@ export function trackTags(id, draft) {
  * @param {{
  *   id: string, audio: string, thumb?: string | null, duration: number, draft: any,
  *   libraryDir: string, workDir: string, ffmpeg: string,
+ *   known?: string[],  the set's files in the library from before
  *   onProgress?: (phase: 'encoding' | 'cutting' | 'copying', done: number) => void,
  *   signal?: AbortSignal,
  * }} job
  * @returns {Promise<string[]>} the file names written into the library
  */
-export async function publishSet({ id, audio, thumb = null, duration, draft, libraryDir, workDir, ffmpeg, onProgress = () => {}, signal }) {
+export async function publishSet({ id, audio, thumb = null, duration, draft, libraryDir, workDir, ffmpeg, known = [], onProgress = () => {}, signal }) {
   const trimIn = draft.trimIn ?? 0;
   const end = draft.trimOut ?? duration;
   const plan = cutPlan(draft.tracks, { duration, trimIn, trimOut: draft.trimOut });
@@ -133,11 +137,24 @@ export async function publishSet({ id, audio, thumb = null, duration, draft, lib
     }
 
     await mkdir(libraryDir, { recursive: true });
-    for (const [i, part] of parts.entries()) {
-      const temporary = path.join(libraryDir, `.${part.name}.encore-tmp`);
-      await copyFile(part.from, temporary);
-      await rename(temporary, path.join(libraryDir, part.name));
-      onProgress('copying', (i + 1) / parts.length);
+    // All of it beside the library's files first, then into place: a disk that fills up halfway must
+    // not leave half a set in Spotify that Encore doesn't know of.
+    const temporary = (part) => path.join(libraryDir, `.${part.name}${UNFINISHED}`);
+    const placed = [];
+    try {
+      for (const [i, part] of parts.entries()) {
+        signal?.throwIfAborted();
+        await copyFile(part.from, temporary(part));
+        onProgress('copying', (i + 1) / parts.length);
+      }
+      for (const part of parts) {
+        await rename(temporary(part), path.join(libraryDir, part.name));
+        placed.push(part.name);
+      }
+    } catch (error) {
+      for (const part of parts) await unlink(temporary(part)).catch(() => {});
+      await removeFiles(libraryDir, placed.filter((name) => !known.includes(name)));
+      throw error;
     }
     return parts.map((p) => p.name);
   } finally {
@@ -145,12 +162,23 @@ export async function publishSet({ id, audio, thumb = null, duration, draft, lib
   }
 }
 
-/** Takes a set's files out of the library; one already gone is fine. Only names, never paths. */
+/** Takes a set's files out of the library; one already gone is fine. Only names, never paths.
+ *  Returns the ones that are still there. */
 export async function removeFiles(libraryDir, files) {
+  const left = [];
   for (const name of files) {
     if (name !== path.basename(name) || !name.endsWith('.mp3')) continue;
     await unlink(path.join(libraryDir, name)).catch((error) => {
-      if (error.code !== 'ENOENT') throw error;
+      if (error.code !== 'ENOENT') left.push(name);
     });
   }
+  return left;
+}
+
+/** What a server that stopped in the middle of a publish left behind: its work folder, and Encore's
+ *  own unfinished copies in the library. */
+export async function sweepLeftovers({ libraryDir, workDir }) {
+  await rm(workDir, { recursive: true, force: true });
+  const names = await readdir(libraryDir).catch(() => []);
+  for (const name of names) if (name.startsWith('.') && name.endsWith(UNFINISHED)) await unlink(path.join(libraryDir, name)).catch(() => {});
 }

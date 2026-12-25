@@ -69,6 +69,13 @@ npm run check      # svelte-check
 npm run build && npm start
 ```
 
+The browser tests are Folio's runner with this app's own cases in `tests/e2e/app.mjs`, local only, never in
+CI; from `development/`: `node folio/e2e/run.mjs encore` (needs ffmpeg for the covers, nothing else).
+
+Edits go through `src/lib/saver.ts`, which keeps what the server doesn't have yet in the tab's storage; a
+login that has run out is `src/lib/session.ts`'s. A publish asked for is a row in `jobs` until it's done, so
+a restart takes it up again.
+
 The dev server needs ffmpeg on the PATH (`brew install ffmpeg`). `npm run dev` first builds
 `.dev/staging` from the real info JSON in `tests/fixtures/info`, with a generated tone as the audio,
 so no one's music is in the repo.

@@ -19,7 +19,7 @@
  */
 
 /** Bump to evict everything a previous version cached. */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL = `encore-shell-${VERSION}`;
 const ASSETS = `encore-assets-${VERSION}`;
 const MINE = [SHELL, ASSETS];
@@ -28,45 +28,43 @@ const MINE = [SHELL, ASSETS];
 const SHELL_URL = '/';
 
 /**
- * The shell, plus the files it names, plus the fonts its stylesheet names. Reading them back
- * out of the HTML is what lets the *first* visit survive going offline: the page's own
- * requests on that visit happen before this worker controls it.
+ * The page with every file it names and the fonts its stylesheet names. Reading them back out of the
+ * HTML is what lets the *first* visit survive going offline: the page's own requests on that visit
+ * happen before this worker controls it. The page goes in last: until everything it needs is here, the
+ * copy from before stays, which is whole.
  */
-async function precacheShell() {
-  const shell = await caches.open(SHELL);
-  const response = await fetch(SHELL_URL, { cache: 'reload' });
-  if (!storable(response)) return;
-  await shell.put(SHELL_URL, response.clone());
-
-  const html = await response.text();
+async function keepShell(response) {
+  const html = await response.clone().text();
   // Not the iOS launch images: iOS fetches the one it needs itself, and there are 22 of them.
   const named = [...html.matchAll(/["'(](\/[A-Za-z0-9._/-]+\.(?:js|css|svg|png|webmanifest))["')]/g)]
     .map((m) => m[1])
     .filter((href) => !href.startsWith('/splash/'));
+  const shell = await caches.open(SHELL);
   const assets = await caches.open(ASSETS);
-  await Promise.all(
-    [...new Set(named)].map(async (href) => {
-      try {
-        const file = await fetch(href, { cache: 'reload' });
-        if (!storable(file)) return;
-        await (href.startsWith('/assets/') ? assets : shell).put(href, file.clone());
-        if (href.endsWith('.css')) await precacheFonts(await file.text(), assets);
-      } catch {
-        // One missing file costs that file offline, nothing more.
-      }
-    }),
-  );
+  const keep = async (href) => {
+    const cache = href.startsWith('/assets/') ? assets : shell;
+    let file = cache === assets ? await assets.match(href) : undefined;
+    if (!file) {
+      file = await fetch(href, { cache: 'reload' });
+      if (!storable(file)) throw new Error(`${href}: ${file.status}`);
+      await cache.put(href, file.clone());
+    }
+    if (!href.endsWith('.css')) return;
+    const fonts = [...(await file.text()).matchAll(/url\((\/assets\/[A-Za-z0-9._-]+\.woff2)\)/g)].map((m) => m[1]);
+    await Promise.all([...new Set(fonts)].map(keep));
+  };
+  await Promise.all([...new Set(named)].map(keep));
+  await shell.put(SHELL_URL, response);
 }
 
-async function precacheFonts(css, assets) {
-  const fonts = [...css.matchAll(/url\((\/assets\/[A-Za-z0-9._-]+\.woff2)\)/g)].map((m) => m[1]);
-  await Promise.all([...new Set(fonts)].map((href) => assets.add(new Request(href, { cache: 'reload' })).catch(() => undefined)));
-}
-
+// A download that fails fails the install: the worker before, and its copy, stay in charge.
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    precacheShell()
-      .catch(() => undefined)
+    fetch(SHELL_URL, { cache: 'reload' })
+      .then((response) => {
+        if (!storable(response)) throw new Error('no page to keep');
+        return keepShell(response);
+      })
       .then(() => self.skipWaiting()),
   );
 });
@@ -139,8 +137,7 @@ self.addEventListener('fetch', (event) => {
           // `no-cache`, which Cloudflare leaves alone on HTML, so the HTTP cache revalidates it.
           const response = await fetch(request);
           if (storable(response)) {
-            const copy = response.clone();
-            void caches.open(SHELL).then((cache) => cache.put(SHELL_URL, copy));
+            event.waitUntil(keepShell(response.clone()).catch(() => undefined));
           }
           return response;
         } catch {

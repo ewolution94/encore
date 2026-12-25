@@ -29,7 +29,8 @@ function toOklab(r: number, g: number, b: number) {
 /** Pixels vote into hue buckets weighted by chroma, so a small vivid stage light beats a big dark crowd. */
 async function measure(id: string): Promise<Tint | null> {
   const res = await fetch(api.thumb(id));
-  if (!res.ok) return null;
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const bitmap = await createImageBitmap(await res.blob(), { resizeWidth: 64, resizeHeight: 36 });
   const canvas = new OffscreenCanvas(64, 36);
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
@@ -64,9 +65,8 @@ export function ensureTint(id: string) {
     .then((tint) => {
       tints[id] = tint;
     })
-    .catch(() => {
-      tints[id] = null;
-    });
+    // It didn't come (no connection): asked again when the list is read next.
+    .catch(() => asked.delete(id));
 }
 
 /** The style that hands a set's tint to everything inside an element; the element also needs the

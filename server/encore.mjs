@@ -1,11 +1,12 @@
 // Encore's core, shared by the production server and the dev server: the scan of staging (once a
 // minute), the sets and their drafts, and the publish queue (one job at a time).
 
+import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { checkTracks, guessNames } from '../shared/tracklist.mjs';
 import { withDeadline } from './deadline.mjs';
-import { publishSet, removeFiles, trackTags } from './publish.mjs';
+import { publishSet, removeFiles, sweepLeftovers, trackTags } from './publish.mjs';
 import { defaultSource, sourcesOf } from './sources.mjs';
 import { readInfo, readStaging } from './staging.mjs';
 import { openStore } from './store.mjs';
@@ -33,6 +34,19 @@ function sameDraft(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** A draft's fingerprint: an open page sees by it that the draft was edited somewhere else. */
+const revOf = (draft) => createHash('sha1').update(JSON.stringify(draft)).digest('base64url').slice(0, 12);
+
+/** Why a publish failed, in words the page can put after "Publishing failed:". */
+function reason(error) {
+  if (error.name === 'FfmpegError') return error.message;
+  if (error.code === 'ENOSPC') return 'no space left on the NAS.';
+  return error.code ? `the library can’t be written (${error.code}).` : 'something went wrong; the server’s log says what.';
+}
+
+/** A publish the server broke off is taken up this often; then something about it stops the server. */
+const MAX_TRIES = 2;
+
 export function createEncore({ stagingDir, libraryDir, dataDir, ffmpeg = 'ffmpeg', telegram, scanEveryMs = 60_000, log = console }) {
   mkdirSync(dataDir, { recursive: true });
   const store = openStore(path.join(dataDir, 'encore.db'));
@@ -41,12 +55,21 @@ export function createEncore({ stagingDir, libraryDir, dataDir, ffmpeg = 'ffmpeg
   const scanState = { finishedAt: 0, error: null };
   let scanning;
   let timer;
+  /** Downloads whose info can't be read (half written, damaged), so each is logged once. */
+  const unreadable = new Set();
 
   async function scanOnce() {
     downloads = await readStaging(stagingDir);
     const fresh = [];
     for (const [id, download] of downloads) {
-      const info = await readInfo(download.info);
+      // One that can't be read is left for the next scan; it mustn't keep the others from being found.
+      const info = await readInfo(download.info).catch((error) => {
+        if (!unreadable.has(id)) log.error(`Info of ${id} can't be read: ${error.message}`);
+        unreadable.add(id);
+        return null;
+      });
+      if (!info) continue;
+      unreadable.delete(id);
       const meta = { id, title: info.title, channel: info.channel, duration: info.duration, url: info.url };
       const known = store.get(id);
       if (known) {
@@ -97,45 +120,73 @@ export function createEncore({ stagingDir, libraryDir, dataDir, ffmpeg = 'ffmpeg
   // The publish queue: one job at a time, in the order asked.
   const queue = [];
   let current = null;
+  let working = null;
+  const stopping = new AbortController();
 
-  async function work() {
-    if (current) return;
-    while (queue.length) {
-      const id = queue.shift();
-      const set = store.get(id);
-      const download = downloads.get(id);
-      if (!set || !download) continue;
-      current = { id, phase: 'encoding', done: 0 };
-      const draft = set.draft;
-      try {
-        const files = await publishSet({
-          id,
-          audio: download.audio,
-          thumb: download.thumb,
-          duration: set.duration,
-          draft,
-          libraryDir,
-          workDir,
-          ffmpeg,
-          onProgress: (phase, done) => {
-            current = { id, phase, done };
-          },
-        });
-        const stale = set.files.filter((name) => !files.includes(name));
-        await removeFiles(libraryDir, stale);
-        store.markPublished(id, draft, files);
-        log.info(`Published ${id}: ${files.length} file(s)`);
-      } catch (error) {
-        store.setError(id, error.name === 'FfmpegError' ? error.message : 'Publishing failed.');
-        log.error(`Publishing ${id} failed: ${error.message}${error.tail ? `\n${error.tail}` : ''}`);
-      }
-      current = null;
+  async function runJob({ id, draft, tries = 0 }) {
+    const set = store.get(id);
+    if (!set) return;
+    const download = downloads.get(id);
+    if (!download) {
+      store.setError(id, 'the download is gone from staging.');
+      return;
     }
+    if (tries >= MAX_TRIES) {
+      store.setError(id, 'the server stopped in the middle of it, more than once.');
+      return;
+    }
+    store.setJobTries(id, tries + 1);
+    current = { id, phase: 'encoding', done: 0 };
+    try {
+      const files = await publishSet({
+        id,
+        audio: download.audio,
+        thumb: download.thumb,
+        duration: set.duration,
+        draft,
+        libraryDir,
+        workDir,
+        ffmpeg,
+        known: set.files,
+        signal: stopping.signal,
+        onProgress: (phase, done) => {
+          current = { id, phase, done };
+        },
+      });
+      // Old names that won't go stay on the set's list, so the next publish or removal tries again.
+      const left = await removeFiles(libraryDir, set.files.filter((name) => !files.includes(name)));
+      if (left.length) log.error(`Publishing ${id}: ${left.length} old file(s) couldn't be removed`);
+      store.markPublished(id, draft, [...files, ...left]);
+      log.info(`Published ${id}: ${files.length} file(s)`);
+    } catch (error) {
+      if (stopping.signal.aborted) return;
+      store.setError(id, reason(error));
+      log.error(`Publishing ${id} failed: ${error.message}${error.tail ? `\n${error.tail}` : ''}`);
+    }
+  }
+
+  function work() {
+    working ??= (async () => {
+      while (queue.length && !stopping.signal.aborted) {
+        const job = queue.shift();
+        // Never past here: a throw would end the server, and the queue with it.
+        await runJob(job).catch((error) => log.error(`Publishing ${job.id}: ${error.message}`));
+        current = null;
+        // Stopped on purpose (a deploy): the next server starts it over, and it doesn't count as a try.
+        if (stopping.signal.aborted) store.setJobTries(job.id, 0);
+        else store.dropJob(job.id);
+      }
+    })()
+      .catch((error) => log.error(`Publish queue: ${error.message}`))
+      .finally(() => {
+        working = null;
+        if (queue.length && !stopping.signal.aborted) work();
+      });
   }
 
   function jobOf(id) {
     if (current?.id === id) return current;
-    const position = queue.indexOf(id);
+    const position = queue.findIndex((job) => job.id === id);
     return position === -1 ? null : { id, phase: 'queued', done: 0, position };
   }
 
@@ -152,6 +203,7 @@ export function createEncore({ stagingDir, libraryDir, dataDir, ffmpeg = 'ffmpeg
       trackCount: set.draft.tracks.length,
       source: set.draft.source,
       changed: set.status === 'published' && !sameDraft(set.draft, set.published),
+      rev: revOf(set.draft),
       error: set.error,
       foundAt: set.foundAt,
       publishedAt: set.publishedAt,
@@ -163,10 +215,21 @@ export function createEncore({ stagingDir, libraryDir, dataDir, ffmpeg = 'ffmpeg
     store,
     scan,
     start() {
-      void scan().then(loop);
+      void sweepLeftovers({ libraryDir, workDir })
+        .catch((error) => log.error(`Leftovers: ${error.message}`))
+        .then(scan)
+        .then(() => {
+          // What was asked for before a restart, in its order; never twice what was asked meanwhile.
+          const before = store.jobs().filter((job) => !jobOf(job.id));
+          queue.unshift(...before);
+          if (before.length) work();
+          loop();
+        });
     },
-    stop() {
+    async stop() {
       clearTimeout(timer);
+      stopping.abort();
+      await working;
       store.close();
     },
     list: () => store.all().map(summary),
@@ -174,7 +237,7 @@ export function createEncore({ stagingDir, libraryDir, dataDir, ffmpeg = 'ffmpeg
       const set = store.get(id);
       if (!set) return null;
       const download = downloads.get(id);
-      const sources = download ? sourcesOf(await readInfo(download.info)) : [];
+      const sources = download ? await readInfo(download.info).then(sourcesOf, () => []) : [];
       return { ...summary(set), url: set.url, draft: set.draft, published: set.published, files: set.files, sources, tags: trackTags(id, set.draft) };
     },
     saveDraft(id, input) {
@@ -190,16 +253,24 @@ export function createEncore({ stagingDir, libraryDir, dataDir, ffmpeg = 'ffmpeg
       if (set.missing || !downloads.has(id)) return { ok: false, status: 409, error: 'missing', message: 'The download is gone from staging.' };
       const issues = checkTracks(set.draft.tracks, { duration: set.duration, trimIn: set.draft.trimIn, trimOut: set.draft.trimOut }).filter((i) => i.level === 'error');
       if (issues.length) return { ok: false, status: 422, error: 'draft', issues };
-      if (!jobOf(id)) queue.push(id);
+      if (!jobOf(id)) {
+        // The draft as it is now: edits made while it waits are changes to publish later.
+        store.addJob(id, set.draft);
+        queue.push({ id, draft: set.draft });
+      }
       store.setError(id, null);
-      void work();
+      work();
       return { ok: true };
     },
     async remove(id) {
       const set = store.get(id);
       if (!set) return { ok: false, status: 404, error: 'not-found' };
       if (jobOf(id)) return { ok: false, status: 409, error: 'busy', message: 'Wait until publishing is done.' };
-      await removeFiles(libraryDir, set.files);
+      const left = await removeFiles(libraryDir, set.files);
+      if (left.length) {
+        store.setFiles(id, left);
+        return { ok: false, status: 500, error: 'files', message: 'Some files couldn’t be removed.' };
+      }
       store.markRemoved(id);
       return { ok: true };
     },

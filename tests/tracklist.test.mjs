@@ -1,11 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { checkTracks, cutPlan, formatTime, guessNames, parseLine, parseTime, parseTracklist, splitArtistTitle } from '../shared/tracklist.mjs';
+import { checkTracks, cutPlan, formatTime, guessNames, parseLine, parseTime, parseTracklist, splitArtistTitle, typedTime } from '../shared/tracklist.mjs';
 import { defaultSource, sourcesOf } from '../server/sources.mjs';
 
 // Real info JSON from sets Pinchflat downloaded (description, chapters and the top comments only).
 const info = (id) => JSON.parse(readFileSync(new URL(`./fixtures/info/${id}.info.json`, import.meta.url), 'utf8'));
+
+test('a time typed on a number pad without a colon', () => {
+  assert.equal(typedTime('1234'), 754);
+  assert.equal(typedTime('45'), 45);
+  assert.equal(typedTime('130'), 90);
+  assert.equal(typedTime('10203'), 3723);
+  assert.equal(typedTime('90'), null);
+  assert.equal(typedTime('12:34'), 754);
+  assert.equal(typedTime('soon'), null);
+});
 
 test('times as people write them', () => {
   assert.equal(parseTime('0:00'), 0);

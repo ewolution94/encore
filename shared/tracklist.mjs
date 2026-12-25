@@ -22,6 +22,15 @@ export function parseTime(text) {
   return Number(h ?? 0) * 3600 + Number(m) * 60 + Number(s);
 }
 
+/** A time typed into a field: as parseTime reads it, or its digits alone ("1234" → 12:34), since a
+ *  phone's number pad has no colon. */
+export function typedTime(text) {
+  const digits = /^\s*(\d{1,6})\s*$/.exec(String(text ?? ''))?.[1];
+  if (!digits) return parseTime(text);
+  const all = digits.padStart(6, '0');
+  return parseTime(`${all.slice(0, 2)}:${all.slice(2, 4)}:${all.slice(4)}`);
+}
+
 /** 3723 → "1:02:03", 754 → "12:34"; `long` gives hours even under one (for a set over an hour). */
 export function formatTime(seconds, long = false) {
   const total = Math.max(0, Math.floor(seconds ?? 0));

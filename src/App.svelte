@@ -6,6 +6,7 @@
   import { loadCensus } from './lib/census.ts';
   import { t, tn } from './lib/i18n/index.svelte.ts';
   import { ui } from './lib/prefs.svelte.ts';
+  import { SignedOut } from './lib/session.ts';
   import { ensureTint, tintStyle } from './lib/tint.svelte.ts';
   import SetList from './components/SetList.svelte';
   import SetView from './components/SetView.svelte';
@@ -19,6 +20,10 @@
   let scanning = $state(false);
   let selected = $state<string | null>(idFromPath());
 
+  const wide = matchMedia('(min-width: 900px)');
+  /** A step back that's under way: a double tap must not take two. */
+  let leaving = false;
+
   const summary = $derived(sets.find((s) => s.id === selected) ?? null);
   const waiting = $derived(sets.filter((s) => s.status === 'waiting').length);
 
@@ -29,17 +34,37 @@
 
   function select(id: string | null) {
     if (id === selected) return;
+    // A phone's way back to the list is the one the browser's Back takes: no second list behind it.
+    if (!id && !wide.matches) {
+      if (leaving) return;
+      if (history.state?.inside) {
+        leaving = true;
+        history.back();
+      } else {
+        // Opened on the set itself (Telegram's link): the list takes its place.
+        selected = null;
+        history.replaceState(null, '', '/');
+      }
+      return;
+    }
     selected = id;
-    history.pushState(null, '', id ? `/sets/${id}` : '/');
+    history.pushState({ inside: true }, '', id ? `/sets/${id}` : '/');
   }
 
+  // An answer that comes after a newer one is old news.
+  let asked = 0;
+  let known = 0;
   async function refresh() {
+    const mine = ++asked;
     try {
-      sets = await api.sets();
+      const fresh = await api.sets();
+      if (mine < known) return;
+      known = mine;
+      sets = fresh;
       loaded = true;
       offline = false;
-    } catch {
-      offline = true;
+    } catch (error) {
+      if (mine >= known && !(error instanceof SignedOut)) offline = true;
     }
   }
 
@@ -49,15 +74,18 @@
       const { found } = await api.scan();
       await refresh();
       toast(found ? tn('app.found', found) : t('app.nothingNew'));
-    } catch {
-      toast(t('app.unreachable'), { tone: 'bad' });
+    } catch (error) {
+      if (!(error instanceof SignedOut)) toast(t('app.unreachable'), { tone: 'bad' });
     } finally {
       scanning = false;
     }
   }
 
   onMount(() => {
-    const onPop = () => (selected = idFromPath());
+    const onPop = () => {
+      leaving = false;
+      selected = idFromPath();
+    };
     addEventListener('popstate', onPop);
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
@@ -94,9 +122,9 @@
 
   // On a wide screen the newest set waiting opens by itself; a phone starts on the list.
   $effect(() => {
-    if (selected || !loaded || !sets.length || !matchMedia('(min-width: 900px)').matches) return;
+    if (selected || !loaded || !sets.length || !wide.matches) return;
     selected = (sets.find((s) => s.status === 'waiting') ?? sets[0]).id;
-    history.replaceState(null, '', `/sets/${selected}`);
+    history.replaceState(history.state, '', `/sets/${selected}`);
   });
 </script>
 
@@ -120,7 +148,7 @@
   </header>
 
   <aside class="list-pane" aria-label={t('list.label')}>
-    <SetList {sets} {loaded} {selected} onselect={select} />
+    <SetList {sets} {loaded} {offline} {selected} onselect={select} />
   </aside>
 
   <main class="detail-pane">

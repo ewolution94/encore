@@ -20,6 +20,7 @@ export interface Cut {
   length: number;
 }
 
+export function typedTime(text: string): number | null;
 export function parseTime(text: string): number | null;
 export function formatTime(seconds: number, long?: boolean): string;
 export function splitArtistTitle(text: string): { artist: string; title: string };

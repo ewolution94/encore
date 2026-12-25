@@ -4,7 +4,7 @@
   import { t, tn } from '../lib/i18n/index.svelte.ts';
   import { tintStyle } from '../lib/tint.svelte.ts';
 
-  let { sets, loaded, selected, onselect }: { sets: SetSummary[]; loaded: boolean; selected: string | null; onselect: (id: string) => void } = $props();
+  let { sets, loaded, offline, selected, onselect }: { sets: SetSummary[]; loaded: boolean; offline: boolean; selected: string | null; onselect: (id: string) => void } = $props();
 
   const groups = $derived(
     [
@@ -24,7 +24,7 @@
 </script>
 
 {#if !loaded}
-  <p class="empty">{t('list.loading')}</p>
+  <p class="empty">{offline ? t('app.unreachable') : t('list.loading')}</p>
 {:else if !sets.length}
   <div class="empty">
     <p>{t('list.empty')}</p>

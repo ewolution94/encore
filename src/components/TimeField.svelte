@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { formatTime, parseTime } from '../../shared/tracklist.mjs';
+  import { formatTime, typedTime } from '../../shared/tracklist.mjs';
 
-  // A time typed as people write it ("12:34", "1:02:03"). It reports a new value on Enter or when
+  // A time typed as people write it ("12:34", "1:02:03"), or as digits alone ("1234"): an iPhone's
+  // number pad has no colon. It reports a new value on Enter or when
   // it loses focus; while it's being typed in, the value from outside doesn't overwrite it.
   let {
     value,
@@ -24,7 +25,7 @@
 
   function commit() {
     const trimmed = text.trim();
-    const seconds = trimmed === '' ? null : parseTime(trimmed);
+    const seconds = trimmed === '' ? null : typedTime(trimmed);
     wrong = trimmed !== '' && seconds === null;
     if (!wrong && seconds !== value) onchange(seconds);
   }

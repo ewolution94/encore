@@ -21,6 +21,13 @@ const SCHEMA = `
     published_at TEXT,
     removed_at TEXT
   );
+  -- Publishes asked for and not finished, with the draft as it was then: a restart takes them up again.
+  CREATE TABLE IF NOT EXISTS jobs (
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    draft TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0
+  );
 `;
 
 function toSet(row) {
@@ -62,6 +69,11 @@ export function openStore(file) {
     ),
     removed: db.prepare("UPDATE sets SET status = 'removed', files = '[]', error = NULL, removed_at = ? WHERE id = ?"),
     error: db.prepare('UPDATE sets SET error = ? WHERE id = ?'),
+    files: db.prepare('UPDATE sets SET files = ? WHERE id = ?'),
+    jobs: db.prepare('SELECT id, draft, tries FROM jobs ORDER BY n'),
+    addJob: db.prepare('INSERT OR REPLACE INTO jobs (id, draft) VALUES (?, ?)'),
+    jobTries: db.prepare('UPDATE jobs SET tries = ? WHERE id = ?'),
+    dropJob: db.prepare('DELETE FROM jobs WHERE id = ?'),
   };
 
   return {
@@ -89,6 +101,20 @@ export function openStore(file) {
     },
     setError(id, message) {
       statements.error.run(message, id);
+    },
+    /** What's in the library now, when it isn't what a publish or a removal meant to leave. */
+    setFiles(id, files) {
+      statements.files.run(JSON.stringify(files), id);
+    },
+    jobs: () => statements.jobs.all().map((row) => ({ id: row.id, draft: JSON.parse(row.draft), tries: row.tries })),
+    addJob(id, draft) {
+      statements.addJob.run(id, JSON.stringify(draft));
+    },
+    setJobTries(id, tries) {
+      statements.jobTries.run(tries, id);
+    },
+    dropJob(id) {
+      statements.dropJob.run(id);
     },
     close: () => db.close(),
   };

@@ -108,6 +108,12 @@ export const de: Record<MessageKey, string> = {
   'issue.end': 'Beginnt nach dem Ende des Sets.',
   'issue.short': 'Kürzer als {seconds} Sekunden.',
 
+  'signin.over': 'Deine Anmeldung ist abgelaufen.',
+  'signin.notDone': 'Deine Anmeldung ist abgelaufen, deshalb ist nichts passiert.',
+  'signin.go': 'Anmelden',
+
+  'error.files': 'Einige Dateien ließen sich nicht entfernen. Versuch es noch einmal.',
+
   'settings.title': 'Einstellungen',
   'settings.general': 'Allgemein',
 };

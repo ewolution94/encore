@@ -6,8 +6,9 @@
 //
 // The environment variables are in the README.
 
+import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -41,6 +42,12 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.webmanifest', '
 // What a browser may fetch without Access's cookie (iOS asks for home-screen icons without it).
 const PUBLIC = /^\/(?:healthz|icons\/[\w.-]+|icon\.svg|favicon\.ico|manifest\.webmanifest|splash\/[\w.-]+)$/;
 
+// The build writes the pre-paint script (public/boot.js) into the page; the policy allows it by its hash.
+const built = path.join(DIST, 'index.html');
+const inline = [...(existsSync(built) ? readFileSync(built, 'utf8') : '').matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
+  ([, code]) => `'sha256-${createHash('sha256').update(code).digest('base64')}'`,
+);
+
 const SECURITY_HEADERS = {
   'x-content-type-options': 'nosniff',
   'strict-transport-security': 'max-age=31536000',
@@ -50,7 +57,7 @@ const SECURITY_HEADERS = {
   'x-robots-tag': 'noindex',
   'content-security-policy': [
     "default-src 'self'",
-    "script-src 'self'",
+    `script-src 'self' ${inline.join(' ')}`,
     // Svelte's style="" attributes; the shared elements use constructable stylesheets.
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
@@ -158,7 +165,7 @@ async function serveStatic(req, res) {
   }
   res.writeHead(200, { ...headers, 'content-length': entry.size });
   if (req.method === 'HEAD') return res.end();
-  createReadStream(entry.file).pipe(res);
+  createReadStream(entry.file).on('error', () => res.destroy()).pipe(res);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -197,10 +204,11 @@ const server = http.createServer(async (req, res) => {
 // Docker stops containers with SIGTERM, which Node ignores as PID 1 unless handled.
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {
-    encore.stop();
-    server.close(() => process.exit(0));
+    // A publish under way is broken off and starts again with the next server (encore.mjs).
+    server.close();
     server.closeAllConnections();
-    setTimeout(() => process.exit(0), 2000).unref();
+    void encore.stop().finally(() => process.exit(0));
+    setTimeout(() => process.exit(0), 4000).unref();
   });
 }
 

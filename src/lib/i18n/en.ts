@@ -106,6 +106,12 @@ export const en = {
   'issue.end': 'Starts after the set ends.',
   'issue.short': 'Shorter than {seconds} seconds.',
 
+  'signin.over': 'Your sign-in has run out.',
+  'signin.notDone': 'Your sign-in has run out, so nothing was done.',
+  'signin.go': 'Sign in',
+
+  'error.files': 'Some files couldn’t be removed. Try again.',
+
   'settings.title': 'Settings',
   'settings.general': 'General',
 } as const;

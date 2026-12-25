@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { ArrowLeft, ExternalLink, Plus } from '@lucide/svelte';
   import { toast } from '../../vendor/ewo/elements/toaster.js';
   import { checkTracks, formatTime, parseTracklist, type Issue, type Track } from '../../shared/tracklist.mjs';
@@ -7,11 +7,14 @@
   import { locale, t, tn } from '../lib/i18n/index.svelte.ts';
   import { issueText } from '../lib/issues.ts';
   import { from1001Tracklists } from '../lib/bookmarklet.ts';
+  import { doubled } from '../lib/press.ts';
+  import { saverOf } from '../lib/saver.ts';
+  import { SignedOut } from '../lib/session.ts';
   import SetStrip from './SetStrip.svelte';
   import TimeField from './TimeField.svelte';
   import TrackRows from './TrackRows.svelte';
 
-  let { id, summary, onback, onchange }: { id: string; summary: SetSummary | null; onback: () => void; onchange: () => void } = $props();
+  let { id, summary, onback, onchange }: { id: string; summary: SetSummary | null; onback: () => void; onchange: () => void | Promise<void> } = $props();
 
   let detail = $state<SetDetail | null>(null);
   let draft = $state<Draft | null>(null);
@@ -20,65 +23,61 @@
   let pasteText = $state('');
   let pasteError = $state('');
 
-  // Saving: the page's draft is the truth while it's edited. Edits go out 500 ms after the last
-  // one, one request at a time; what piled up meanwhile goes in the next.
-  let pending: ReturnType<typeof setTimeout> | undefined;
-  let saving: Promise<void> | null = null;
-  let unsaved = false;
+  // Saving (lib/saver.ts): the page's draft is the truth while it's edited.
+  // svelte-ignore state_referenced_locally (the page is made anew for every set)
+  const saver = saverOf(id);
+  /** Counts the edits: an answer asked for before one mustn't take it back. */
+  let edits = 0;
+  let asked = 0;
 
   async function load() {
+    const mine = ++asked;
+    const before = edits;
     try {
-      // Cloned before it becomes state: structuredClone refuses Svelte's proxies.
       const fresh = await api.set(id);
+      if (mine !== asked) return;
       detail = fresh;
-      if (!unsaved) draft = structuredClone(fresh.draft);
+      // Cloned before it becomes state: structuredClone refuses Svelte's proxies.
+      if (!draft || (!saver.waiting && edits === before)) draft = structuredClone(fresh.draft);
       failed = false;
-    } catch {
-      failed = true;
+    } catch (error) {
+      // What's on the page already stays there: the list says that Encore can't be reached.
+      if (mine === asked && !detail && !(error instanceof SignedOut)) failed = true;
     }
   }
 
   onMount(() => {
+    // Edits from before a reload, or from the last look at this set, that the server doesn't have yet.
+    if (saver.waiting) draft = structuredClone(saver.waiting);
+    saver.onsaved = (fresh) => {
+      edits += 1;
+      if (detail) detail = { ...fresh, draft: detail.draft };
+      onchange();
+    };
     void load();
     return () => {
-      if (unsaved) void flush();
+      saver.onsaved = null;
+      void saver.flush();
     };
   });
 
-  // The list's view of this set changed under us (a publish finished or failed): read it again.
+  // The list's view of this set changed under us (a publish finished or failed, the draft was edited on
+  // another device): read it again.
   let seen = '';
+  let seenRev = '';
   $effect(() => {
     const key = summary ? `${summary.status}|${summary.publishedAt}|${summary.error}|${summary.job ? 1 : 0}|${summary.missing}` : '';
-    if (seen && key !== seen && !summary?.job) void load();
+    const rev = summary?.rev ?? '';
+    const moved = seen !== '' && key !== seen;
+    const edited = seenRev !== '' && rev !== seenRev && rev !== untrack(() => detail?.rev);
+    if ((moved || edited) && !summary?.job) void load();
     seen = key;
+    seenRev = rev;
   });
 
   function edited() {
-    unsaved = true;
-    clearTimeout(pending);
-    pending = setTimeout(() => void flush(), 500);
-  }
-
-  async function flush() {
-    clearTimeout(pending);
-    if (saving) await saving;
-    if (!unsaved || !draft) return;
-    unsaved = false;
-    const sent = $state.snapshot(draft) as Draft;
-    saving = api
-      .save(id, sent)
-      .then((fresh) => {
-        if (detail) detail = { ...fresh, draft: detail.draft };
-        onchange();
-      })
-      .catch(() => {
-        unsaved = true;
-        toast(t('set.notSaved'), { tone: 'bad' });
-      })
-      .finally(() => {
-        saving = null;
-      });
-    await saving;
+    edits += 1;
+    saver.edit($state.snapshot(draft) as Draft);
   }
 
   const long = $derived((detail?.duration ?? 0) >= 3600);
@@ -156,28 +155,40 @@
     edited();
   }
 
+  // Between a press and the list's word that it's under way, a second press means nothing.
+  let busy = $state(false);
+
   async function publish() {
-    await flush();
+    if (busy) return;
+    busy = true;
     try {
+      // Never the list from before: what's on the page goes out, or nothing does.
+      if (!(await saver.flush({ aloud: true }))) return;
       await api.publish(id);
-      onchange();
+      await onchange();
     } catch (error) {
+      if (error instanceof SignedOut) return;
       if (error instanceof ApiError && error.status === 422) toast(t('set.fixFirst'), { tone: 'bad' });
       else toast(apiError(error), { tone: 'bad' });
+    } finally {
+      busy = false;
     }
   }
 
   async function remove() {
-    if (!detail) return;
+    if (!detail || busy) return;
     const n = detail.files.length;
     if (!confirm(tn('set.removeConfirm', n))) return;
+    busy = true;
     try {
       await api.remove(id);
-      onchange();
+      void onchange();
       await load();
       toast(t('set.removed'));
     } catch (error) {
-      toast(apiError(error), { tone: 'bad' });
+      if (!(error instanceof SignedOut)) toast(apiError(error), { tone: 'bad' });
+    } finally {
+      busy = false;
     }
   }
 
@@ -186,6 +197,7 @@
     if (!(error instanceof ApiError)) return t('app.unreachable');
     if (error.body.error === 'missing') return t('error.missing');
     if (error.body.error === 'busy') return t('error.busy');
+    if (error.body.error === 'files') return t('error.files');
     return error.message;
   }
 
@@ -199,7 +211,7 @@
 
 <div class="view">
   {#if failed}
-    <p class="note">{t('set.loadFailed')} <button class="button" onclick={load}>{t('set.retry')}</button></p>
+    <p class="note"><button class="icon-button back" onclick={onback} aria-label={t('set.back')}><ArrowLeft size={18} /></button>{t('set.loadFailed')} <button class="button" onclick={load}>{t('set.retry')}</button></p>
   {:else if detail && draft}
     <div class="scroll">
       <div class="band" aria-hidden="true"></div>
@@ -317,9 +329,9 @@
           {#if errors.length}<span class="to-fix">· {t('set.toFix', { count: errors.length })}</span>{/if}
         </p>
         {#if detail.status === 'published'}
-          <button class="button quiet danger" onclick={remove}>{t('set.remove')}</button>
+          <button class="button quiet danger" onclick={remove} disabled={busy}>{t('set.remove')}</button>
         {/if}
-        <button class="button primary" onclick={publish} disabled={errors.length > 0 || detail.missing || (detail.status === 'published' && !summary?.changed)}>{publishLabel}</button>
+        <button class="button primary" onclick={publish} disabled={busy || errors.length > 0 || detail.missing || (detail.status === 'published' && !summary?.changed)}>{publishLabel}</button>
       {/if}
     </footer>
   {/if}
@@ -541,6 +553,10 @@
     width: 7rem;
   }
 
+  .tracks {
+    container: tracks / inline-size;
+  }
+
   .tracks > .label {
     display: flex;
     gap: 8px;
@@ -629,10 +645,6 @@
       padding: 10px var(--ewo-space-4) max(10px, env(safe-area-inset-bottom));
     }
 
-    .sum {
-      flex-basis: 100%;
-    }
-
     .actions .primary {
       margin-left: auto;
     }
@@ -641,6 +653,10 @@
   @media (max-width: 599px) {
     .names {
       grid-template-columns: minmax(0, 1fr);
+    }
+
+    .sum {
+      flex-basis: 100%;
     }
 
     .add {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { cleanDraft, createEncore } from '../server/encore.mjs';
@@ -153,5 +153,81 @@ test('scan, publish, publish again and remove, against a real ffmpeg', { skip: !
   const refused = encore.publish(id);
   assert.equal(refused.ok, false);
   assert.deepEqual(refused.issues.map((i) => i.code), ['end']);
-  encore.stop();
+  await encore.stop();
+});
+
+/** A staging folder with one 20-second download, an Encore on it, and a way to wait for its queue. */
+function small(ids = ['AbCdEfGhIjK']) {
+  const root = mkdtempSync(path.join(tmpdir(), 'encore-'));
+  const staging = path.join(root, 'staging');
+  const library = path.join(root, 'library');
+  mkdirSync(staging);
+  for (const id of ids) {
+    execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=d=20', '-c:a', 'libopus', '-b:a', '32k', path.join(staging, `${id}.opus`)]);
+    writeFileSync(path.join(staging, `${id}.info.json`), JSON.stringify({ id, title: `Set ${id}`, channel: 'DJ', duration: 20, description: '0:00 A - One\n0:10 B - Two' }));
+  }
+  const make = (options) => createEncore({ stagingDir: staging, libraryDir: library, dataDir: path.join(root, 'data'), ffmpeg: FFMPEG, log: quiet, ...options });
+  return { root, staging, library, make };
+}
+const until = async (check) => {
+  for (let i = 0; i < 300; i++) {
+    if (check()) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.fail(`never: ${check}`);
+};
+const needsFfmpeg = { skip: !hasFfmpeg && 'no ffmpeg' };
+
+test('one download whose info is damaged doesn’t hide the others', needsFfmpeg, async () => {
+  const { staging, make } = small(['AbCdEfGhIjK']);
+  writeFileSync(path.join(staging, 'AAAAAAAAAAA.info.json'), '{"id": "AAAA');
+  writeFileSync(path.join(staging, 'AAAAAAAAAAA.opus'), '');
+  const encore = make();
+  assert.equal(await encore.scan(), 1);
+  assert.equal(encore.status().scanError, null);
+  // Damaged later, a set that's known still opens, with its own list.
+  writeFileSync(path.join(staging, 'AbCdEfGhIjK.info.json'), '{');
+  await encore.scan();
+  const detail = await encore.detail('AbCdEfGhIjK');
+  assert.equal(detail.draft.tracks.length, 2);
+  assert.deepEqual(detail.sources, []);
+  await encore.stop();
+});
+
+test('a publish that a restart breaks off is taken up again, with the list it was asked for', needsFfmpeg, async () => {
+  const ids = ['AbCdEfGhIjK', 'LmNoPqRsTuV'];
+  const { library, make } = small(ids);
+  const first = make();
+  await first.scan();
+  for (const id of ids) assert.equal(first.publish(id).ok, true);
+  // Edited while it waits: a change to publish later, not part of what was asked for.
+  const draft = first.store.get(ids[1]).draft;
+  first.saveDraft(ids[1], { ...draft, tracks: [{ ...draft.tracks[0], title: '' }, draft.tracks[1]] });
+  await first.stop();
+  assert.equal(existsSync(library) ? readdirSync(library).length : 0, 0, 'it was still encoding');
+  mkdirSync(library, { recursive: true });
+  writeFileSync(path.join(library, '.half.mp3.encore-tmp'), 'x');
+
+  const second = make();
+  second.start();
+  await until(() => second.list().length === 2 && second.list().every((s) => s.status === 'published' && !s.job));
+  assert.ok(second.list().every((s) => s.error === null));
+  assert.equal(second.list().find((s) => s.id === ids[1]).changed, true);
+  assert.equal(readdirSync(library).length, 6, 'three files each, no half copies');
+  assert.deepEqual(second.store.jobs(), []);
+  await second.stop();
+});
+
+test('a publish that can’t be finished leaves nothing in the library that Encore doesn’t know of', needsFfmpeg, async () => {
+  const { library, make } = small();
+  const encore = make();
+  await encore.scan();
+  // A folder where the last file has to go: the rename fails with the others already in place.
+  const names = (await encore.detail('AbCdEfGhIjK')).tags.map((t) => t.file);
+  mkdirSync(path.join(library, names[1]), { recursive: true });
+  encore.publish('AbCdEfGhIjK');
+  await until(() => !encore.list()[0].job);
+  assert.match(encore.list()[0].error, /can’t be written/);
+  assert.deepEqual(readdirSync(library), [names[1]]);
+  await encore.stop();
 });

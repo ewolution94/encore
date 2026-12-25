@@ -217,3 +217,14 @@ textarea.field:focus-visible {
   height: 100%;
   object-fit: cover;
 }
+
+/* On a set's page a toast stands above the bar with Publish: a tap on Undo that comes too late must
+   not land on it. */
+body:has(.actions) ewo-toaster {
+  inset: auto 0 calc(76px + env(safe-area-inset-bottom)) 0;
+}
+@media (max-width: 599px) {
+  body:has(.actions) ewo-toaster {
+    inset: auto 0 calc(104px + env(safe-area-inset-bottom)) 0;
+  }
+}

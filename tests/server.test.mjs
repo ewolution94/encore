@@ -231,3 +231,15 @@ test('a publish that can’t be finished leaves nothing in the library that Enco
   assert.deepEqual(readdirSync(library), [names[1]]);
   await encore.stop();
 });
+
+test('a set that’s published has no job left for the next start', needsFfmpeg, async () => {
+  const { make } = small();
+  const encore = make();
+  await encore.scan();
+  const { draft } = encore.store.get('AbCdEfGhIjK');
+  encore.store.addJob('AbCdEfGhIjK', draft);
+  encore.store.markPublished('AbCdEfGhIjK', draft, []);
+  assert.deepEqual(encore.store.jobs(), []);
+  assert.equal(encore.store.get('AbCdEfGhIjK').status, 'published');
+  await encore.stop();
+});

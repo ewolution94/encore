@@ -13,7 +13,7 @@ const infos = fileURLToPath(new URL('../fixtures/info/', import.meta.url));
 const FIRST = 'QpVM_g6PPs8';
 const LONG = '-bB5pJHmROM';
 /** Sets that belong to one test in one browser each, so they don't get in each other's way. */
-const NAMES = ['edits', 'publish', 'refuse', 'twice', 'other', 'login', 'typing', 'phone', 'late', 'reload'];
+const NAMES = ['edits', 'publish', 'refuse', 'twice', 'other', 'login', 'typing', 'phone', 'late', 'reload', 'undo', 'no'];
 const own = (t, name) => `${t.engine.slice(0, 3)}${String(NAMES.indexOf(name)).padStart(8, '0')}`;
 
 let folders;
@@ -143,6 +143,36 @@ export default {
       await page.waitForTimeout(500);
       await page.locator('.row .remove').nth(1).click();
       assert.deepEqual(await titles(page), ['First', 'Fourth']);
+    },
+    'a removed track comes back where it was': async (t) => {
+      const page = await open(t, 'undo', t.PHONE);
+      await page.locator('.row .remove').nth(1).click();
+      await said(page, 'Second removed');
+      // Above the bar: a tap on Undo that comes too late mustn't land on Publish.
+      const [toast, bar] = await Promise.all([page.locator('ewo-toaster').boundingBox(), page.locator('.actions').boundingBox()]);
+      assert.ok(toast.y + toast.height <= bar.y, JSON.stringify([toast, bar]));
+      assert.deepEqual(await titles(page), ['First', 'Third', 'Fourth']);
+      await t.until(async () => (await setOf(t, 'undo')).draft.tracks.length === 3, 'the removal to be saved');
+      await page.locator('ewo-toaster').getByText('Undo').click();
+      assert.deepEqual(await titles(page), ['First', 'Second', 'Third', 'Fourth']);
+      await t.until(async () => (await setOf(t, 'undo')).draft.tracks[1]?.title === 'Second', 'it to be saved again');
+      assert.equal((await setOf(t, 'undo')).draft.tracks[1].start, 120);
+    },
+    'an edit Encore refuses isn’t sent over and over': async (t) => {
+      const page = await open(t, 'no');
+      t.quiet(FAILS);
+      let tries = 0;
+      await page.route('**/api/sets/*', (route) => (route.request().method() === 'PUT' ? (tries++, route.fulfill({ status: 400, json: { error: 'bad json' } })) : route.continue()));
+      await page.locator('.row input.title').first().fill('Refused');
+      await said(page, 'Encore didn’t accept your last change. Reload the page to see what it has.');
+      await page.waitForTimeout(6000);
+      assert.equal(tries, 1);
+      await page.locator('.actions .primary').click(); // tries once more, and publishes nothing else
+      await t.until(() => tries === 2, 'Publish to try again');
+      assert.equal((await setOf(t, 'no')).status, 'waiting');
+      await page.reload();
+      await page.locator('.rows .row').first().waitFor();
+      assert.equal((await titles(page))[0], 'First');
     },
     'a time without a colon, as a phone’s number pad gives it': async (t) => {
       const page = await open(t, 'edits', t.PHONE);

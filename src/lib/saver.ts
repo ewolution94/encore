@@ -3,7 +3,7 @@
 // tab's own storage too: over a reload, the login page, and going to another set and back.
 
 import { toast } from '../../vendor/ewo/elements/toaster.js';
-import { api, type Draft, type SetDetail } from './api.ts';
+import { api, ApiError, type Draft, type SetDetail } from './api.ts';
 import { t } from './i18n/index.svelte.ts';
 import { SignedOut } from './session.ts';
 
@@ -55,9 +55,13 @@ class Saver {
       this.onsaved?.(fresh);
       return true;
     } catch (error) {
-      if (!(error instanceof SignedOut) && !this.#said) toast(t('set.notSaved'), { tone: 'bad' });
+      // Refused for good: sending the same again can't help. It stays on the page, the next edit or
+      // Publish tries once more, and a reload shows what Encore has.
+      const refused = error instanceof ApiError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status);
+      if (!(error instanceof SignedOut) && !this.#said) toast(t(refused ? 'set.refused' : 'set.notSaved'), { tone: 'bad' });
       this.#said = true;
-      this.#later(AGAIN);
+      if (refused) this.#keep(null);
+      else this.#later(AGAIN);
       return false;
     } finally {
       this.#sending = null;

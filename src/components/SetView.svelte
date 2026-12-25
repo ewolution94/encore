@@ -29,6 +29,7 @@
   /** Counts the edits: an answer asked for before one mustn't take it back. */
   let edits = 0;
   let asked = 0;
+  let alive = true;
 
   async function load() {
     const mine = ++asked;
@@ -56,6 +57,7 @@
     };
     void load();
     return () => {
+      alive = false;
       saver.onsaved = null;
       void saver.flush();
     };
@@ -137,8 +139,21 @@
 
   function removeTrack(index: number) {
     if (!draft) return;
-    draft.tracks.splice(index, 1);
+    const [gone] = $state.snapshot(draft.tracks.splice(index, 1)) as Track[];
+    const list = draft.source;
     edited();
+    toast(t('set.trackRemoved', { name: gone.title || `${t('rows.n')}${index + 1}` }), {
+      duration: 6000,
+      action: {
+        label: t('set.undo'),
+        run: () => {
+          // Another tracklist since, or another set's page: its place is gone.
+          if (!draft || !alive || draft.source !== list) return;
+          draft.tracks.splice(Math.min(index, draft.tracks.length), 0, gone);
+          edited();
+        },
+      },
+    });
   }
 
   /** From the strip: the track's row, scrolled into view, its title ready to type in. */
@@ -490,7 +505,6 @@
 
   .count {
     font-size: var(--ewo-text-xs);
-    opacity: 0.7;
   }
 
   .likes {

@@ -93,8 +93,17 @@ export function openStore(file) {
     markMissing(id) {
       db.prepare('UPDATE sets SET missing = 1 WHERE id = ?').run(id);
     },
+    /** Published, and its job done with: together, so a stop right after can't start it over. */
     markPublished(id, draft, files) {
-      statements.published.run(JSON.stringify(draft), JSON.stringify(files), now(), id);
+      db.exec('BEGIN');
+      try {
+        statements.published.run(JSON.stringify(draft), JSON.stringify(files), now(), id);
+        statements.dropJob.run(id);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
     markRemoved(id) {
       statements.removed.run(now(), id);

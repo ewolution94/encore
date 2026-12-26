@@ -67,6 +67,7 @@ const loadsOf = (page) => {
 
 export default {
   start: { env: ({ data }) => seed(data) },
+  align: 'two panes that scroll on their own; the bar runs over the outer edges of both',
   pages: [
     { name: 'list', path: '/', ready: '.list-pane .row, .list-pane .empty' }, // offline it opens and says so
     { name: 'set', path: `/sets/${FIRST}`, ready: '.rows .row', offline: false },

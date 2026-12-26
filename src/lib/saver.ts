@@ -44,6 +44,7 @@ class Saver {
     return true;
   }
 
+  /** False when nothing more should go out for now. */
   async #send(draft: Draft, leaving: boolean): Promise<boolean> {
     try {
       const fresh = await api.save(this.id, draft, leaving);
@@ -58,6 +59,8 @@ class Saver {
       // Refused for good: sending the same again can't help. It stays on the page, the next edit or
       // Publish tries once more, and a reload shows what Encore has.
       const refused = error instanceof ApiError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status);
+      // A newer edit came in meanwhile: it holds the whole draft, so it goes next and this one doesn't matter any more.
+      if (refused && this.waiting !== draft) return true;
       if (!(error instanceof SignedOut) && !this.#said) toast(t(refused ? 'set.refused' : 'set.notSaved'), { tone: 'bad' });
       this.#said = true;
       if (refused) this.#keep(null);

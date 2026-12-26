@@ -13,7 +13,7 @@ const infos = fileURLToPath(new URL('../fixtures/info/', import.meta.url));
 const FIRST = 'QpVM_g6PPs8';
 const LONG = '-bB5pJHmROM';
 /** Sets that belong to one test in one browser each, so they don't get in each other's way. */
-const NAMES = ['edits', 'publish', 'refuse', 'twice', 'other', 'login', 'typing', 'phone', 'late', 'reload', 'undo', 'no'];
+const NAMES = ['edits', 'publish', 'refuse', 'twice', 'other', 'login', 'typing', 'phone', 'late', 'reload', 'undo', 'no', 'newer'];
 const own = (t, name) => `${t.engine.slice(0, 3)}${String(NAMES.indexOf(name)).padStart(8, '0')}`;
 
 let folders;
@@ -173,6 +173,22 @@ export default {
       await page.reload();
       await page.locator('.rows .row').first().waitFor();
       assert.equal((await titles(page))[0], 'First');
+    },
+    'an edit made while the one before is refused still gets there': async (t) => {
+      const page = await open(t, 'newer');
+      t.quiet(FAILS);
+      let tries = 0;
+      await page.route('**/api/sets/*', async (route) => {
+        if (route.request().method() !== 'PUT' || ++tries > 1) return route.continue();
+        await new Promise((r) => setTimeout(r, 1500)); // long enough for the next edit and its pause
+        await route.fulfill({ status: 400, json: { error: 'bad json' } });
+      });
+      const title = page.locator('.row input.title').first();
+      await title.fill('Refused');
+      await t.until(() => tries === 1, 'the first edit on its way');
+      await title.fill('Newer');
+      await t.until(async () => (await setOf(t, 'newer')).draft.tracks[0].title === 'Newer', 'the newer edit to be saved', 5000);
+      assert.equal(await page.locator('ewo-toaster').getByText('Encore didn’t accept').count(), 0);
     },
     'a time without a colon, as a phone’s number pad gives it': async (t) => {
       const page = await open(t, 'edits', t.PHONE);
